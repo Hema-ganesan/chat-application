@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>💬 Extraordinary Chat</title>
+<style>
+/* Background image */
+body {
+  margin:0;
+  font-family:Arial;
+  display:flex;
+  height:100vh;
+  overflow:hidden;
+  position:relative;
+}
+.chat-bg {
+  position: fixed;
+  top:0;
+  left:0;
+  width:100%;
+  height:100%;
+  object-fit: cover;
+  z-index: -1;
+}
+
+/* Chat panels */
+.chat-panel {
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  margin:10px;
+  padding:15px;
+;
+  background: rgba(114, 62, 104, 0.523); /* transparent */
+  backdrop-filter: blur(10px); /* frosted glass effect */
+  border-radius:12px;
+  box-shadow:0 4px 12px rgba(0,0,0,0.2);
+}
+
+.chat-header { font-weight:bold; font-size:18px; margin-bottom:10px; text-align:center; color:#333; }
+.chat-box { flex:1; border:1px solid rgba(255,255,255,0.3); border-radius:8px; padding:10px; overflow-y:auto; background: rgba(255,255,255,0.15); position:relative; }
+.message { margin:8px 0; padding:10px 15px; border-radius:18px; max-width:70%; display:inline-block; position:relative; animation:fadeIn 0.3s ease-in; }
+.me { background: rgba(0,119,204,0.7); color:white; float:right; clear:both; border-bottom-right-radius:5px; }
+.other { background: rgba(224,224,224,0.6); color:black; float:left; clear:both; border-bottom-left-radius:5px; }
+.message.deleted { font-style:italic; color:gray; background: rgba(200,200,200,0.3) !important; }
+.msg-actions { display:none; position:absolute; top:-20px; right:0; gap:5px; }
+.message:hover .msg-actions { display:flex; }
+.typing { font-size:0.8em; color:gray; position:absolute; bottom:5px; left:10px; animation:blink 1s infinite alternate; }
+
+@keyframes fadeIn { from{opacity:0; transform:translateY(10px);} to{opacity:1; transform:translateY(0);} }
+@keyframes blink { 0%{opacity:0;} 50%{opacity:1;} 100%{opacity:0;} }
+
+.chat-input { display:flex; margin-top:10px; }
+.msg-input { flex:1; padding:10px; border-radius:5px; border:1px solid #ccc; }
+.send-btn, .file-btn { margin-left:10px; padding:10px; border:none; background:#0077cc; color:white; border-radius:5px; cursor:pointer; }
+.send-btn:hover, .file-btn:hover { background:#005fa3; }
+</style>
+</head>
+<body>
+   
+<div class="chat-panel">
+    
+  <div class="chat-header">User A</div>
+  <input type="text" class="username-input" placeholder="Enter your name"/>
+  <div class="chat-box"><div class="typing"></div></div>
+  <div class="chat-input">
+    <input type="text" class="msg-input" placeholder="Type a message..."/>
+    <input type="file" class="file-input"/>
+    <button class="send-btn">Send</button>
+  </div>
+</div>
+
+<div class="chat-panel">
+  <div class="chat-header">User B</div>
+  <input type="text" class="username-input" placeholder="Enter your name"/>
+  <div class="chat-box"><div class="typing"></div></div>
+  <div class="chat-input">
+    <input type="text" class="msg-input" placeholder="Type a message..."/>
+    <input type="file" class="file-input"/>
+    <button class="send-btn">Send</button>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+const socket = io();
+const panels = document.querySelectorAll(".chat-panel");
+const typingTimeouts = {};
+
+// Receive chat history
+socket.on("chatHistory", history => {
+  history.forEach(msg => broadcastMessage(msg.sender,msg.message,msg.timestamp,msg.type,msg.image,msg._id,msg.reactions));
+});
+
+// Receive new message
+socket.on("chatMessage", msg => broadcastMessage(msg.sender,msg.message,msg.timestamp,msg.type,msg.image,msg._id,msg.reactions));
+
+// Typing indicator
+socket.on("typing", data=>{
+  panels.forEach(panel=>{
+    const typingDiv = panel.querySelector(".typing");
+    if(panel.username!==data.sender){
+      typingDiv.innerText=`${data.sender} is typing...`;
+      clearTimeout(typingTimeouts[data.sender]);
+      typingTimeouts[data.sender]=setTimeout(()=>typingDiv.innerText="",1000);
+    }
+  });
+});
+
+// Delete/edit/update reaction events
+socket.on("deleteMessage", updatedMsg=>{
+  document.querySelectorAll(".message").forEach(div=>{
+    if(div.dataset.id===updatedMsg._id){
+      div.querySelector(".text-content").innerText = updatedMsg.message;
+      div.querySelector(".reactions").innerHTML = "";
+      div.classList.add("deleted");
+    }
+  });
+});
+socket.on("editMessage",data=>{
+  document.querySelectorAll(".message").forEach(div=>{
+    if(div.dataset.id===data._id) div.querySelector(".text-content").innerText=data.message;
+  });
+});
+socket.on("updateReaction",data=>{
+  document.querySelectorAll(".message").forEach(div=>{
+    if(div.dataset.id===data._id){
+      const reactionDiv = div.querySelector(".reactions");
+      reactionDiv.innerHTML = data.reactions.map(r=>r.emoji).join(" ");
+    }
+  });
+});
+
+// Setup panels
+panels.forEach(panel=>{
+  const usernameInput = panel.querySelector(".username-input");
+  const chatBox = panel.querySelector(".chat-box");
+  const msgInput = panel.querySelector(".msg-input");
+  const sendBtn = panel.querySelector(".send-btn");
+  const fileInput = panel.querySelector(".file-input");
+  panel.username="";
+
+  usernameInput.addEventListener("change",()=>panel.username=usernameInput.value);
+
+  sendBtn.onclick=()=>{
+    if(!panel.username) { alert("Enter your name"); return; }
+    if(msgInput.value.trim()==="" && fileInput.files.length===0) return;
+
+    if(fileInput.files.length>0){
+      const file=fileInput.files[0];
+      const reader=new FileReader();
+      reader.onload=()=>socket.emit("chatMessage",{sender:panel.username,message:msgInput.value,type:"image",image:reader.result});
+      reader.readAsDataURL(file);
+    } else {
+      socket.emit("chatMessage",{sender:panel.username,message:msgInput.value,type:"text"});
+    }
+    msgInput.value=""; fileInput.value="";
+  };
+
+  msgInput.addEventListener("input",()=>{ if(panel.username) socket.emit("typing",{sender:panel.username}); });
+
+  // Add message to chat box
+  panel.addMessage=(sender,message,timestamp,type,image,id,reactions)=>{
+    const div=document.createElement("div");
+    div.classList.add("message");
+    div.dataset.id=id;
+
+    // Message content
+    const textSpan=document.createElement("span");
+    textSpan.classList.add("text-content");
+    textSpan.innerText=`${sender}: ${message}`;
+    div.appendChild(textSpan);
+
+    // Image
+    if(type==="image" && image){
+      const img=document.createElement("img");
+      img.src=image;
+      img.style.maxWidth="120px";
+      img.style.display="block";
+      img.style.marginTop="5px";
+      div.appendChild(img);
+    }
+
+    // Reactions
+    const reactionDiv=document.createElement("div");
+    reactionDiv.classList.add("reactions");
+    reactionDiv.innerText=reactions.map(r=>r.emoji).join(" ");
+    div.appendChild(reactionDiv);
+
+    // Timestamp
+    const timeDiv=document.createElement("div");
+    timeDiv.style.fontSize="0.7em";
+    timeDiv.style.color="gray";
+    timeDiv.innerText=new Date(timestamp).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"});
+    div.appendChild(timeDiv);
+
+    // Actions
+    const actionsDiv=document.createElement("div");
+    actionsDiv.classList.add("msg-actions");
+    const editBtn=document.createElement("button");
+    editBtn.innerText="✏️";
+    editBtn.onclick=()=>{ 
+      const newText=prompt("Edit message:"); 
+      if(newText) socket.emit("editMessage",{id,newText});
+    };
+    const deleteBtn=document.createElement("button");
+    deleteBtn.innerText="🗑️";
+    deleteBtn.onclick=()=>socket.emit("deleteMessage",id);
+
+    const reactHeart=document.createElement("button");
+    reactHeart.innerText="❤️";
+    reactHeart.onclick=()=>socket.emit("addReaction",{id,user:panel.username,emoji:"❤️"});
+    const reactLaugh=document.createElement("button");
+    reactLaugh.innerText="😂";
+    reactLaugh.onclick=()=>socket.emit("addReaction",{id,user:panel.username,emoji:"😂"});
+
+    [editBtn,deleteBtn,reactHeart,reactLaugh].forEach(b=>actionsDiv.appendChild(b));
+    div.appendChild(actionsDiv);
+
+    if(sender===panel.username) div.classList.add("me"); else div.classList.add("other");
+    chatBox.appendChild(div);
+    chatBox.scrollTop=chatBox.scrollHeight;
+  };
+});
+
+// Broadcast message to all panels
+function broadcastMessage(sender,message,timestamp,type,image,id,reactions){
+  panels.forEach(panel=>panel.addMessage(sender,message,timestamp,type,image,id,reactions));
+}
+</script>
+</body>
+</html>
